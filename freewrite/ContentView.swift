@@ -75,41 +75,6 @@ struct HeartEmoji: Identifiable {
     var offset: CGFloat = 0
 }
 
-struct ScreenshotPreviewRail: View {
-    let urls: [URL]
-    let colorScheme: ColorScheme
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(urls, id: \.path) { url in
-                    if let image = NSImage(contentsOf: url) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Image(nsImage: image)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: 220)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(colorScheme == .light ? Color.black.opacity(0.08) : Color.white.opacity(0.15))
-                                )
-
-                            Text("Screenshot")
-                                .font(.system(size: 11))
-                                .foregroundColor(colorScheme == .light ? .gray : .gray.opacity(0.8))
-                        }
-                    }
-                }
-            }
-        }
-        .frame(width: 220)
-        .frame(maxHeight: 360)
-        .scrollIndicators(.never)
-        .allowsHitTesting(false)
-    }
-}
-
 struct ContentView: View {
     private struct VideoPermissionPopoverItem: Identifiable {
         let id = UUID()
@@ -151,6 +116,7 @@ struct ContentView: View {
     @State private var isHoveringChat = false  // Add this state variable
     @State private var showingChatMenu = false
     @State private var chatMenuAnchor: CGPoint = .zero
+    @State private var isHoveringPDFExport = false
     @State private var showingSidebar = false  // Add this state variable
     @State private var hoveredTrashId: UUID? = nil
     @State private var hoveredExportId: UUID? = nil
@@ -1146,34 +1112,6 @@ struct ContentView: View {
     private func attachmentMarkdownPath(for url: URL) -> String {
         "Attachments/\(url.lastPathComponent)"
     }
-
-    private func screenshotAttachmentURLs(in noteText: String) -> [URL] {
-        let pattern = #"\!\[Screenshot\]\((Attachments/[^)]+\.png)\)"#
-
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return []
-        }
-
-        let nsRange = NSRange(noteText.startIndex..<noteText.endIndex, in: noteText)
-        let matches = regex.matches(in: noteText, range: nsRange)
-
-        var seenPaths = Set<String>()
-        return matches.compactMap { match -> URL? in
-            guard let pathRange = Range(match.range(at: 1), in: noteText) else {
-                return nil
-            }
-
-            let relativePath = String(noteText[pathRange])
-            let url = getDocumentsDirectory().appendingPathComponent(relativePath)
-            guard fileManager.fileExists(atPath: url.path),
-                  !seenPaths.contains(url.path) else {
-                return nil
-            }
-
-            seenPaths.insert(url.path)
-            return url
-        }
-    }
     
     var lineHeight: CGFloat {
         let font = NSFont(name: selectedFont, size: fontSize) ?? .systemFont(ofSize: fontSize)
@@ -1201,7 +1139,9 @@ struct ContentView: View {
         let textColor = colorScheme == .light ? Color.gray : Color.gray.opacity(0.8)
         let textHoverColor = colorScheme == .light ? Color.black : Color.white
         let isViewingVideoEntry = currentVideoURL != nil
-        let screenshotPreviewURLs = screenshotAttachmentURLs(in: text)
+        let editorTextColor = colorScheme == .light
+            ? NSColor(red: 0.20, green: 0.20, blue: 0.20, alpha: 1.0)
+            : NSColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1.0)
         
         HStack(spacing: 0) {
             // Main content
@@ -1220,47 +1160,21 @@ struct ContentView: View {
                         .ignoresSafeArea(edges: .top)
                 } else {
                     // Show text editor for text entries
-                    HStack(alignment: .top, spacing: 24) {
-                        TextEditor(text: $text)
-                        .background(Color(colorScheme == .light ? .white : .black))
-                        .font(.custom(selectedFont, size: fontSize))
-                        .foregroundColor(colorScheme == .light ? Color(red: 0.20, green: 0.20, blue: 0.20) : Color(red: 0.9, green: 0.9, blue: 0.9))
-                        .scrollContentBackground(.hidden)
-                        .scrollIndicators(.never)
-                        .lineSpacing(lineHeight)
-                        .frame(maxWidth: 650)
-                        .id("\(selectedFont)-\(fontSize)-\(colorScheme)")
-                        .colorScheme(colorScheme)
-                        .onAppear {
-                            placeholderText = placeholderOptions.randomElement() ?? "Begin writing"
-                            // Removed findSubview code which was causing errors
-
-                            // Add keyboard monitor for backspace/delete keys
-                            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                                // Check if backspace is disabled and the key is delete/backspace
-                                if backspaceDisabled && (event.keyCode == 51 || event.keyCode == 117) {
-                                    // Block the backspace/delete key
-                                    return nil
-                                }
-                                return event
-                            }
-                        }
-                        .overlay(
-                            ZStack(alignment: .topLeading) {
-                                if text.isEmpty {
-                                    Text(placeholderText)
-                                        .font(.custom(selectedFont, size: fontSize))
-                                        .foregroundColor(colorScheme == .light ? .gray.opacity(0.5) : .gray.opacity(0.6))
-                                        .allowsHitTesting(false)
-                                        .offset(x: 5, y: 0)
-                                }
-                            }, alignment: .topLeading
-                        )
-
-                        if !screenshotPreviewURLs.isEmpty {
-                            ScreenshotPreviewRail(urls: screenshotPreviewURLs, colorScheme: colorScheme)
-                                .padding(.top, 6)
-                        }
+                    MarkdownHybridEditor(
+                        text: $text,
+                        placeholder: placeholderText,
+                        fontName: selectedFont,
+                        fontSize: fontSize,
+                        lineSpacing: lineHeight,
+                        colorScheme: colorScheme,
+                        textColor: editorTextColor,
+                        documentsDirectory: getDocumentsDirectory(),
+                        backspaceDisabled: backspaceDisabled
+                    )
+                    .frame(maxWidth: 650)
+                    .id("\(selectedFont)-\(fontSize)-\(colorScheme)")
+                    .onAppear {
+                        placeholderText = placeholderOptions.randomElement() ?? "Begin writing"
                     }
                     .padding(.top, 40)
                     .padding(.bottom, bottomNavOpacity > 0 ? navHeight : 0)
@@ -1887,6 +1801,30 @@ struct ContentView: View {
                                     NSCursor.pop()
                                 }
                             }
+
+                            Text("•")
+                                .foregroundColor(.gray)
+
+                            Button(action: {
+                                exportCurrentEntryAsPDF()
+                            }) {
+                                Image(systemName: "doc.fill")
+                                    .foregroundColor(isHoveringPDFExport ? textHoverColor : textColor)
+                                    .frame(width: 14, height: 14)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Export current note as PDF")
+                            .disabled(isViewingVideoEntry)
+                            .opacity(isViewingVideoEntry ? 0.35 : 1.0)
+                            .onHover { hovering in
+                                isHoveringPDFExport = hovering
+                                isHoveringBottomNav = hovering
+                                if hovering {
+                                    NSCursor.pointingHand.push()
+                                } else {
+                                    NSCursor.pop()
+                                }
+                            }
                         }
                         .padding(8)
                         .cornerRadius(6)
@@ -2498,6 +2436,16 @@ struct ContentView: View {
         // Fallback to date if no words found
         return "Entry \(date)"
     }
+
+    private func exportCurrentEntryAsPDF() {
+        guard let currentId = selectedEntryId,
+              let currentEntry = entries.first(where: { $0.id == currentId }),
+              currentEntry.entryType == .text else {
+            return
+        }
+
+        exportEntryAsPDF(entry: currentEntry)
+    }
     
     private func exportEntryAsPDF(entry: HumanEntry) {
         // First make sure the current entry is saved
@@ -2536,97 +2484,45 @@ struct ContentView: View {
     }
     
     private func createPDFFromText(text: String) -> Data? {
-        // Letter size page dimensions
-        let pageWidth: CGFloat = 612.0  // 8.5 x 72
-        let pageHeight: CGFloat = 792.0 // 11 x 72
-        let margin: CGFloat = 72.0      // 1-inch margins
-        
-        // Calculate content area
-        let contentRect = CGRect(
-            x: margin,
-            y: margin,
-            width: pageWidth - (margin * 2),
-            height: pageHeight - (margin * 2)
-        )
-        
-        // Create PDF data container
-        let pdfData = NSMutableData()
-        
-        // Configure text formatting attributes
-        let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.lineSpacing = lineHeight
-        
-        let font = NSFont(name: selectedFont, size: fontSize) ?? .systemFont(ofSize: fontSize)
-        let textAttributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor(red: 0.20, green: 0.20, blue: 0.20, alpha: 1.0),
-            .paragraphStyle: paragraphStyle
-        ]
-        
-        // Trim the initial newlines before creating the PDF
+        let pageWidth: CGFloat = 612.0
+        let horizontalMargin: CGFloat = 72.0
+        let verticalMargin: CGFloat = 72.0
+        let contentWidth = pageWidth - (horizontalMargin * 2)
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        
-        // Create the attributed string with formatting
-        let attributedString = NSAttributedString(string: trimmedText, attributes: textAttributes)
-        
-        // Create a Core Text framesetter for text layout
-        let framesetter = CTFramesetterCreateWithAttributedString(attributedString)
-        
-        // Create a PDF context with the data consumer
-        guard let pdfContext = CGContext(consumer: CGDataConsumer(data: pdfData as CFMutableData)!, mediaBox: nil, nil) else {
-            print("Failed to create PDF context")
-            return nil
-        }
-        
-        // Track position within text
-        var currentRange = CFRange(location: 0, length: 0)
-        var pageIndex = 0
-        
-        // Create a path for the text frame
-        let framePath = CGMutablePath()
-        framePath.addRect(contentRect)
-        
-        // Continue creating pages until all text is processed
-        while currentRange.location < attributedString.length {
-            // Begin a new PDF page
-            pdfContext.beginPage(mediaBox: nil)
-            
-            // Fill the page with white background
-            pdfContext.setFillColor(NSColor.white.cgColor)
-            pdfContext.fill(CGRect(x: 0, y: 0, width: pageWidth, height: pageHeight))
-            
-            // Create a frame for this page's text
-            let frame = CTFramesetterCreateFrame(
-                framesetter, 
-                currentRange, 
-                framePath, 
-                nil
-            )
-            
-            // Draw the text frame
-            CTFrameDraw(frame, pdfContext)
-            
-            // Get the range of text that was actually displayed in this frame
-            let visibleRange = CTFrameGetVisibleStringRange(frame)
-            
-            // Move to the next block of text for the next page
-            currentRange.location += visibleRange.length
-            
-            // Finish the page
-            pdfContext.endPage()
-            pageIndex += 1
-            
-            // Safety check - don't allow infinite loops
-            if pageIndex > 1000 {
-                print("Safety limit reached - stopping PDF generation")
-                break
-            }
-        }
-        
-        // Finalize the PDF document
-        pdfContext.closePDF()
-        
-        return pdfData as Data
+        let attributedString = MarkdownHybridRenderer.attributedString(
+            from: trimmedText,
+            documentsDirectory: getDocumentsDirectory(),
+            fontName: selectedFont,
+            fontSize: fontSize,
+            lineSpacing: lineHeight,
+            textColor: NSColor(red: 0.20, green: 0.20, blue: 0.20, alpha: 1.0),
+            maxImageWidth: contentWidth
+        )
+
+        let textStorage = NSTextStorage(attributedString: attributedString)
+        let layoutManager = NSLayoutManager()
+        let textContainer = NSTextContainer(size: NSSize(width: contentWidth, height: CGFloat.greatestFiniteMagnitude))
+        textContainer.lineFragmentPadding = 0
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: textContainer)
+
+        let usedRect = layoutManager.usedRect(for: textContainer)
+        let pageHeight = max(792.0, usedRect.height + (verticalMargin * 2))
+        let pageView = NSView(frame: NSRect(x: 0, y: 0, width: pageWidth, height: pageHeight))
+        pageView.wantsLayer = true
+        pageView.layer?.backgroundColor = NSColor.white.cgColor
+
+        let textView = NSTextView(frame: NSRect(x: horizontalMargin, y: verticalMargin, width: contentWidth, height: usedRect.height + 4))
+        textView.drawsBackground = false
+        textView.isEditable = false
+        textView.isSelectable = false
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textStorage?.setAttributedString(attributedString)
+        pageView.addSubview(textView)
+
+        return pageView.dataWithPDF(inside: pageView.bounds)
     }
 }
 
