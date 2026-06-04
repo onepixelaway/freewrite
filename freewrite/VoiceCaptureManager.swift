@@ -8,6 +8,7 @@ import AVFoundation
 import Foundation
 
 struct VoiceCaptureResult {
+    let requestedScreenshot: Bool
     let screenshotURL: URL?
     let audioURL: URL?
     let transcript: String?
@@ -25,8 +26,9 @@ final class VoiceCaptureManager: NSObject, ObservableObject, AVAudioRecorderDele
     private var currentScreenshotURL: URL?
     private var currentAudioURL: URL?
     private var activeCaptureRequestID: UUID?
+    private var currentCaptureRequestsScreenshot = false
 
-    func startCapture(attachmentsDirectory: URL) {
+    func startCapture(attachmentsDirectory: URL, includeScreenshot: Bool) {
         guard !isRecording && !isTranscribing else {
             return
         }
@@ -34,27 +36,31 @@ final class VoiceCaptureManager: NSObject, ObservableObject, AVAudioRecorderDele
         lastErrorMessage = nil
         let captureRequestID = UUID()
         activeCaptureRequestID = captureRequestID
+        currentCaptureRequestsScreenshot = includeScreenshot
 
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
-            beginRecording(attachmentsDirectory: attachmentsDirectory, captureRequestID: captureRequestID)
+            beginRecording(attachmentsDirectory: attachmentsDirectory, includeScreenshot: includeScreenshot, captureRequestID: captureRequestID)
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 Task { @MainActor in
                     if granted {
-                        self?.beginRecording(attachmentsDirectory: attachmentsDirectory, captureRequestID: captureRequestID)
+                        self?.beginRecording(attachmentsDirectory: attachmentsDirectory, includeScreenshot: includeScreenshot, captureRequestID: captureRequestID)
                     } else {
                         self?.lastErrorMessage = "Microphone access is needed for voice capture."
                         self?.activeCaptureRequestID = nil
+                        self?.currentCaptureRequestsScreenshot = false
                     }
                 }
             }
         case .denied, .restricted:
             lastErrorMessage = "Microphone access is needed for voice capture."
             activeCaptureRequestID = nil
+            currentCaptureRequestsScreenshot = false
         @unknown default:
             lastErrorMessage = "Microphone access is unavailable."
             activeCaptureRequestID = nil
+            currentCaptureRequestsScreenshot = false
         }
     }
 
@@ -71,11 +77,14 @@ final class VoiceCaptureManager: NSObject, ObservableObject, AVAudioRecorderDele
 
         let screenshotURL = currentScreenshotURL
         let audioURL = currentAudioURL
+        let requestedScreenshot = currentCaptureRequestsScreenshot
         currentScreenshotURL = nil
         currentAudioURL = nil
+        currentCaptureRequestsScreenshot = false
 
         guard let audioURL else {
             return VoiceCaptureResult(
+                requestedScreenshot: requestedScreenshot,
                 screenshotURL: screenshotURL,
                 audioURL: nil,
                 transcript: nil,
@@ -87,6 +96,7 @@ final class VoiceCaptureManager: NSObject, ObservableObject, AVAudioRecorderDele
         guard let deepgramAPIKey,
               !deepgramAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return VoiceCaptureResult(
+                requestedScreenshot: requestedScreenshot,
                 screenshotURL: screenshotURL,
                 audioURL: audioURL,
                 transcript: nil,
@@ -101,6 +111,7 @@ final class VoiceCaptureManager: NSObject, ObservableObject, AVAudioRecorderDele
         do {
             let transcript = try await transcribeAudio(at: audioURL, apiKey: deepgramAPIKey)
             return VoiceCaptureResult(
+                requestedScreenshot: requestedScreenshot,
                 screenshotURL: screenshotURL,
                 audioURL: audioURL,
                 transcript: transcript,
@@ -109,6 +120,7 @@ final class VoiceCaptureManager: NSObject, ObservableObject, AVAudioRecorderDele
             )
         } catch {
             return VoiceCaptureResult(
+                requestedScreenshot: requestedScreenshot,
                 screenshotURL: screenshotURL,
                 audioURL: audioURL,
                 transcript: nil,
@@ -118,7 +130,7 @@ final class VoiceCaptureManager: NSObject, ObservableObject, AVAudioRecorderDele
         }
     }
 
-    private func beginRecording(attachmentsDirectory: URL, captureRequestID: UUID) {
+    private func beginRecording(attachmentsDirectory: URL, includeScreenshot: Bool, captureRequestID: UUID) {
         guard activeCaptureRequestID == captureRequestID else {
             return
         }
@@ -127,9 +139,13 @@ final class VoiceCaptureManager: NSObject, ObservableObject, AVAudioRecorderDele
             try FileManager.default.createDirectory(at: attachmentsDirectory, withIntermediateDirectories: true)
 
             let timestamp = Self.timestamp()
-            currentScreenshotURL = captureScreenshot(
-                to: attachmentsDirectory.appendingPathComponent("voice-capture-\(timestamp).png")
-            )
+            if includeScreenshot {
+                currentScreenshotURL = captureScreenshot(
+                    to: attachmentsDirectory.appendingPathComponent("voice-capture-\(timestamp).png")
+                )
+            } else {
+                currentScreenshotURL = nil
+            }
 
             let audioURL = attachmentsDirectory.appendingPathComponent("voice-capture-\(timestamp).m4a")
             let settings: [String: Any] = [

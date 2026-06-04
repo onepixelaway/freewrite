@@ -75,6 +75,41 @@ struct HeartEmoji: Identifiable {
     var offset: CGFloat = 0
 }
 
+struct ScreenshotPreviewRail: View {
+    let urls: [URL]
+    let colorScheme: ColorScheme
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(urls, id: \.path) { url in
+                    if let image = NSImage(contentsOf: url) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(nsImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 220)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(colorScheme == .light ? Color.black.opacity(0.08) : Color.white.opacity(0.15))
+                                )
+
+                            Text("Screenshot")
+                                .font(.system(size: 11))
+                                .foregroundColor(colorScheme == .light ? .gray : .gray.opacity(0.8))
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: 220)
+        .frame(maxHeight: 360)
+        .scrollIndicators(.never)
+        .allowsHitTesting(false)
+    }
+}
+
 struct ContentView: View {
     private struct VideoPermissionPopoverItem: Identifiable {
         let id = UUID()
@@ -145,8 +180,8 @@ struct ContentView: View {
     @State private var videoPermissionPopoverFallbackMessage: String? = nil
     @StateObject private var voiceCaptureManager = VoiceCaptureManager()
     @State private var isHoveringVoiceCaptureButton = false
-    @State private var isRightOptionVoiceCaptureHeld = false
-    @State private var didInstallRightOptionVoiceCaptureMonitor = false
+    @State private var activeOptionVoiceCaptureKeyCode: UInt16? = nil
+    @State private var didInstallOptionVoiceCaptureMonitor = false
     let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     let entryHeight: CGFloat = 40
     
@@ -1004,47 +1039,53 @@ struct ContentView: View {
         return nil
     }
 
-    private func installRightOptionVoiceCaptureMonitorIfNeeded() {
-        guard !didInstallRightOptionVoiceCaptureMonitor else {
+    private func installOptionVoiceCaptureMonitorIfNeeded() {
+        guard !didInstallOptionVoiceCaptureMonitor else {
             return
         }
 
-        didInstallRightOptionVoiceCaptureMonitor = true
+        didInstallOptionVoiceCaptureMonitor = true
 
         NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
-            handleRightOptionVoiceCaptureEvent(event)
+            handleOptionVoiceCaptureEvent(event)
             return event
         }
 
         NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { event in
             DispatchQueue.main.async {
-                handleRightOptionVoiceCaptureEvent(event)
+                handleOptionVoiceCaptureEvent(event)
             }
         }
     }
 
-    private func handleRightOptionVoiceCaptureEvent(_ event: NSEvent) {
+    private func handleOptionVoiceCaptureEvent(_ event: NSEvent) {
+        let leftOptionKeyCode: UInt16 = 58
         let rightOptionKeyCode: UInt16 = 61
-        guard event.keyCode == rightOptionKeyCode else {
+        guard event.keyCode == leftOptionKeyCode || event.keyCode == rightOptionKeyCode else {
             return
         }
 
-        let isPressed = event.modifierFlags.contains(.option)
-        if isPressed && !isRightOptionVoiceCaptureHeld {
-            isRightOptionVoiceCaptureHeld = true
-            startVoiceCapture()
-        } else if !isPressed && isRightOptionVoiceCaptureHeld {
-            isRightOptionVoiceCaptureHeld = false
+        if activeOptionVoiceCaptureKeyCode == event.keyCode {
+            activeOptionVoiceCaptureKeyCode = nil
             stopVoiceCapture()
+            return
         }
+
+        guard activeOptionVoiceCaptureKeyCode == nil,
+              event.modifierFlags.contains(.option) else {
+            return
+        }
+
+        activeOptionVoiceCaptureKeyCode = event.keyCode
+        startVoiceCapture(includeScreenshot: event.keyCode == rightOptionKeyCode)
     }
 
-    private func startVoiceCapture() {
+    private func startVoiceCapture(includeScreenshot: Bool) {
         guard currentVideoURL == nil else {
             return
         }
 
-        voiceCaptureManager.startCapture(attachmentsDirectory: getAttachmentsDirectory())
+        voiceCaptureManager.startCapture(attachmentsDirectory: getAttachmentsDirectory(), includeScreenshot: includeScreenshot)
     }
 
     private func stopVoiceCapture() {
@@ -1066,7 +1107,7 @@ struct ContentView: View {
 
         if let screenshotURL = result.screenshotURL {
             sections.append("![Screenshot](\(attachmentMarkdownPath(for: screenshotURL)))")
-        } else {
+        } else if result.requestedScreenshot {
             sections.append("Screenshot: could not capture the screen. Check Screen Recording permission in System Settings.")
         }
 
@@ -1105,6 +1146,34 @@ struct ContentView: View {
     private func attachmentMarkdownPath(for url: URL) -> String {
         "Attachments/\(url.lastPathComponent)"
     }
+
+    private func screenshotAttachmentURLs(in noteText: String) -> [URL] {
+        let pattern = #"\!\[Screenshot\]\((Attachments/[^)]+\.png)\)"#
+
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return []
+        }
+
+        let nsRange = NSRange(noteText.startIndex..<noteText.endIndex, in: noteText)
+        let matches = regex.matches(in: noteText, range: nsRange)
+
+        var seenPaths = Set<String>()
+        return matches.compactMap { match -> URL? in
+            guard let pathRange = Range(match.range(at: 1), in: noteText) else {
+                return nil
+            }
+
+            let relativePath = String(noteText[pathRange])
+            let url = getDocumentsDirectory().appendingPathComponent(relativePath)
+            guard fileManager.fileExists(atPath: url.path),
+                  !seenPaths.contains(url.path) else {
+                return nil
+            }
+
+            seenPaths.insert(url.path)
+            return url
+        }
+    }
     
     var lineHeight: CGFloat {
         let font = NSFont(name: selectedFont, size: fontSize) ?? .systemFont(ofSize: fontSize)
@@ -1132,6 +1201,7 @@ struct ContentView: View {
         let textColor = colorScheme == .light ? Color.gray : Color.gray.opacity(0.8)
         let textHoverColor = colorScheme == .light ? Color.black : Color.white
         let isViewingVideoEntry = currentVideoURL != nil
+        let screenshotPreviewURLs = screenshotAttachmentURLs(in: text)
         
         HStack(spacing: 0) {
             // Main content
@@ -1150,43 +1220,50 @@ struct ContentView: View {
                         .ignoresSafeArea(edges: .top)
                 } else {
                     // Show text editor for text entries
-                    TextEditor(text: $text)
-                    .background(Color(colorScheme == .light ? .white : .black))
-                    .font(.custom(selectedFont, size: fontSize))
-                    .foregroundColor(colorScheme == .light ? Color(red: 0.20, green: 0.20, blue: 0.20) : Color(red: 0.9, green: 0.9, blue: 0.9))
-                    .scrollContentBackground(.hidden)
-                    .scrollIndicators(.never)
-                    .lineSpacing(lineHeight)
-                    .frame(maxWidth: 650)
-                    .padding(.top, 40)
-                    .id("\(selectedFont)-\(fontSize)-\(colorScheme)")
-                    .padding(.bottom, bottomNavOpacity > 0 ? navHeight : 0)
-                    .colorScheme(colorScheme)
-                    .onAppear {
-                        placeholderText = placeholderOptions.randomElement() ?? "Begin writing"
-                        // Removed findSubview code which was causing errors
+                    HStack(alignment: .top, spacing: 24) {
+                        TextEditor(text: $text)
+                        .background(Color(colorScheme == .light ? .white : .black))
+                        .font(.custom(selectedFont, size: fontSize))
+                        .foregroundColor(colorScheme == .light ? Color(red: 0.20, green: 0.20, blue: 0.20) : Color(red: 0.9, green: 0.9, blue: 0.9))
+                        .scrollContentBackground(.hidden)
+                        .scrollIndicators(.never)
+                        .lineSpacing(lineHeight)
+                        .frame(maxWidth: 650)
+                        .id("\(selectedFont)-\(fontSize)-\(colorScheme)")
+                        .colorScheme(colorScheme)
+                        .onAppear {
+                            placeholderText = placeholderOptions.randomElement() ?? "Begin writing"
+                            // Removed findSubview code which was causing errors
 
-                        // Add keyboard monitor for backspace/delete keys
-                        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                            // Check if backspace is disabled and the key is delete/backspace
-                            if backspaceDisabled && (event.keyCode == 51 || event.keyCode == 117) {
-                                // Block the backspace/delete key
-                                return nil
+                            // Add keyboard monitor for backspace/delete keys
+                            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                                // Check if backspace is disabled and the key is delete/backspace
+                                if backspaceDisabled && (event.keyCode == 51 || event.keyCode == 117) {
+                                    // Block the backspace/delete key
+                                    return nil
+                                }
+                                return event
                             }
-                            return event
+                        }
+                        .overlay(
+                            ZStack(alignment: .topLeading) {
+                                if text.isEmpty {
+                                    Text(placeholderText)
+                                        .font(.custom(selectedFont, size: fontSize))
+                                        .foregroundColor(colorScheme == .light ? .gray.opacity(0.5) : .gray.opacity(0.6))
+                                        .allowsHitTesting(false)
+                                        .offset(x: 5, y: 0)
+                                }
+                            }, alignment: .topLeading
+                        )
+
+                        if !screenshotPreviewURLs.isEmpty {
+                            ScreenshotPreviewRail(urls: screenshotPreviewURLs, colorScheme: colorScheme)
+                                .padding(.top, 6)
                         }
                     }
-                    .overlay(
-                        ZStack(alignment: .topLeading) {
-                            if text.isEmpty {
-                                Text(placeholderText)
-                                    .font(.custom(selectedFont, size: fontSize))
-                                    .foregroundColor(colorScheme == .light ? .gray.opacity(0.5) : .gray.opacity(0.6))
-                                    .allowsHitTesting(false)
-                                    .offset(x: 5, y: 40)
-                            }
-                        }, alignment: .topLeading
-                    )
+                    .padding(.top, 40)
+                    .padding(.bottom, bottomNavOpacity > 0 ? navHeight : 0)
                 }
                     
                 
@@ -1431,7 +1508,7 @@ struct ContentView: View {
                                 if voiceCaptureManager.isRecording {
                                     stopVoiceCapture()
                                 } else {
-                                    startVoiceCapture()
+                                    startVoiceCapture(includeScreenshot: false)
                                 }
                             }) {
                                 Group {
@@ -1447,7 +1524,7 @@ struct ContentView: View {
                                 .frame(width: 14, height: 14)
                             }
                             .buttonStyle(.plain)
-                            .help("Hold right Option to record voice and capture the screen")
+                            .help("Hold left Option to record voice. Hold right Option to include a screenshot.")
                             .onHover { hovering in
                                 isHoveringVoiceCaptureButton = hovering
                                 isHoveringBottomNav = hovering
@@ -2046,7 +2123,7 @@ struct ContentView: View {
         .onAppear {
             showingSidebar = false  // Hide sidebar by default
             loadExistingEntries()
-            installRightOptionVoiceCaptureMonitorIfNeeded()
+            installOptionVoiceCaptureMonitorIfNeeded()
         }
         .onChange(of: showingVideoRecording) { _, isShowing in
             if !isShowing {
