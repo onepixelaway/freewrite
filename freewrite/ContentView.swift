@@ -143,6 +143,10 @@ struct ContentView: View {
     @State private var showingVideoPermissionPopover = false
     @State private var videoPermissionPopoverItems: [VideoPermissionPopoverItem] = []
     @State private var videoPermissionPopoverFallbackMessage: String? = nil
+    @StateObject private var voiceCaptureManager = VoiceCaptureManager()
+    @State private var isHoveringVoiceCaptureButton = false
+    @State private var isRightOptionVoiceCaptureHeld = false
+    @State private var didInstallRightOptionVoiceCaptureMonitor = false
     let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     let entryHeight: CGFloat = 40
     
@@ -200,6 +204,23 @@ struct ContentView: View {
         return directory
     }()
 
+    private let attachmentsDirectory: URL = {
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Freewrite")
+            .appendingPathComponent("Attachments")
+
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                print("Successfully created Freewrite/Attachments directory")
+            } catch {
+                print("Error creating attachments directory: \(error)")
+            }
+        }
+
+        return directory
+    }()
+
     private let thumbnailMemoryCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 512
@@ -247,6 +268,10 @@ struct ContentView: View {
 
     private func getVideosDirectory() -> URL {
         return videosDirectory
+    }
+
+    private func getAttachmentsDirectory() -> URL {
+        return attachmentsDirectory
     }
 
     private func getVideoEntryDirectory(for videoFilename: String) -> URL {
@@ -964,6 +989,122 @@ struct ContentView: View {
             bottomNavOpacity = 1.0
         }
     }
+
+    private func deepgramAPIKey() -> String? {
+        if let defaultsKey = UserDefaults.standard.string(forKey: "deepgramAPIKey"),
+           !defaultsKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return defaultsKey
+        }
+
+        if let environmentKey = ProcessInfo.processInfo.environment["DEEPGRAM_API_KEY"],
+           !environmentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return environmentKey
+        }
+
+        return nil
+    }
+
+    private func installRightOptionVoiceCaptureMonitorIfNeeded() {
+        guard !didInstallRightOptionVoiceCaptureMonitor else {
+            return
+        }
+
+        didInstallRightOptionVoiceCaptureMonitor = true
+
+        NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            handleRightOptionVoiceCaptureEvent(event)
+            return event
+        }
+
+        NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { event in
+            DispatchQueue.main.async {
+                handleRightOptionVoiceCaptureEvent(event)
+            }
+        }
+    }
+
+    private func handleRightOptionVoiceCaptureEvent(_ event: NSEvent) {
+        let rightOptionKeyCode: UInt16 = 61
+        guard event.keyCode == rightOptionKeyCode else {
+            return
+        }
+
+        let isPressed = event.modifierFlags.contains(.option)
+        if isPressed && !isRightOptionVoiceCaptureHeld {
+            isRightOptionVoiceCaptureHeld = true
+            startVoiceCapture()
+        } else if !isPressed && isRightOptionVoiceCaptureHeld {
+            isRightOptionVoiceCaptureHeld = false
+            stopVoiceCapture()
+        }
+    }
+
+    private func startVoiceCapture() {
+        guard currentVideoURL == nil else {
+            return
+        }
+
+        voiceCaptureManager.startCapture(attachmentsDirectory: getAttachmentsDirectory())
+    }
+
+    private func stopVoiceCapture() {
+        Task {
+            guard let result = await voiceCaptureManager.stopCapture(deepgramAPIKey: deepgramAPIKey()) else {
+                return
+            }
+
+            appendVoiceCaptureResult(result)
+        }
+    }
+
+    private func appendVoiceCaptureResult(_ result: VoiceCaptureResult) {
+        guard currentVideoURL == nil else {
+            return
+        }
+
+        var sections: [String] = []
+
+        if let screenshotURL = result.screenshotURL {
+            sections.append("![Screenshot](\(attachmentMarkdownPath(for: screenshotURL)))")
+        } else {
+            sections.append("Screenshot: could not capture the screen. Check Screen Recording permission in System Settings.")
+        }
+
+        if let transcript = result.transcript,
+           !transcript.isEmpty {
+            sections.append("Voice note:\n\(transcript)")
+        } else if result.missingAPIKey {
+            sections.append("Voice note: audio captured. Add a Deepgram API key to transcribe voice captures.")
+        } else if let errorMessage = result.errorMessage {
+            sections.append("Voice note: transcription failed. \(errorMessage)")
+        } else {
+            sections.append("Voice note: no speech detected.")
+        }
+
+        if result.transcript?.isEmpty != false,
+           let audioURL = result.audioURL {
+            sections.append("[Voice recording](\(attachmentMarkdownPath(for: audioURL)))")
+        }
+
+        let captureText = sections.joined(separator: "\n\n")
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            text = captureText
+        } else {
+            text += "\n\n\(captureText)"
+        }
+
+        resetIdleFadeProgress()
+
+        if let currentId = selectedEntryId,
+           let currentEntry = entries.first(where: { $0.id == currentId }),
+           currentEntry.entryType == .text {
+            saveEntry(entry: currentEntry)
+        }
+    }
+
+    private func attachmentMarkdownPath(for url: URL) -> String {
+        "Attachments/\(url.lastPathComponent)"
+    }
     
     var lineHeight: CGFloat {
         let font = NSFont(name: selectedFont, size: fontSize) ?? .systemFont(ofSize: fontSize)
@@ -1280,6 +1421,40 @@ struct ContentView: View {
                                         }
                                     }
                                     return event
+                                }
+                            }
+
+                            Text("•")
+                                .foregroundColor(.gray)
+
+                            Button(action: {
+                                if voiceCaptureManager.isRecording {
+                                    stopVoiceCapture()
+                                } else {
+                                    startVoiceCapture()
+                                }
+                            }) {
+                                Group {
+                                    if voiceCaptureManager.isTranscribing {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                            .tint(isHoveringVoiceCaptureButton ? textHoverColor : textColor)
+                                    } else {
+                                        Image(systemName: voiceCaptureManager.isRecording ? "mic.circle.fill" : "mic.fill")
+                                            .foregroundColor(isHoveringVoiceCaptureButton ? textHoverColor : textColor)
+                                    }
+                                }
+                                .frame(width: 14, height: 14)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Hold right Option to record voice and capture the screen")
+                            .onHover { hovering in
+                                isHoveringVoiceCaptureButton = hovering
+                                isHoveringBottomNav = hovering
+                                if hovering {
+                                    NSCursor.pointingHand.push()
+                                } else {
+                                    NSCursor.pop()
                                 }
                             }
 
@@ -1871,6 +2046,7 @@ struct ContentView: View {
         .onAppear {
             showingSidebar = false  // Hide sidebar by default
             loadExistingEntries()
+            installRightOptionVoiceCaptureMonitorIfNeeded()
         }
         .onChange(of: showingVideoRecording) { _, isShowing in
             if !isShowing {
