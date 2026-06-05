@@ -146,7 +146,11 @@ struct ContentView: View {
     @State private var videoPermissionPopoverFallbackMessage: String? = nil
     @StateObject private var voiceCaptureManager = VoiceCaptureManager()
     @State private var isHoveringVoiceCaptureButton = false
-    @State private var activeOptionVoiceCaptureKeyCode: UInt16? = nil
+    @State private var isLeftOptionVoiceCaptureHeld = false
+    @State private var isCommandHeldForVoiceCapture = false
+    @State private var pendingVoiceCaptureStartWorkItem: DispatchWorkItem? = nil
+    @State private var voiceCaptureShutterOpacity: Double = 0
+    @State private var voiceCaptureBorderOpacity: Double = 0
     @State private var didInstallOptionVoiceCaptureMonitor = false
     let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     let entryHeight: CGFloat = 40
@@ -1026,24 +1030,43 @@ struct ContentView: View {
 
     private func handleOptionVoiceCaptureEvent(_ event: NSEvent) {
         let leftOptionKeyCode: UInt16 = 58
-        let rightOptionKeyCode: UInt16 = 61
-        guard event.keyCode == leftOptionKeyCode || event.keyCode == rightOptionKeyCode else {
+        let commandKeyCodes: Set<UInt16> = [54, 55]
+
+        if commandKeyCodes.contains(event.keyCode) {
+            isCommandHeldForVoiceCapture = event.modifierFlags.contains(.command)
             return
         }
 
-        if activeOptionVoiceCaptureKeyCode == event.keyCode {
-            activeOptionVoiceCaptureKeyCode = nil
+        guard event.keyCode == leftOptionKeyCode else {
+            return
+        }
+
+        let isLeftOptionPressed = event.modifierFlags.contains(.option)
+        isCommandHeldForVoiceCapture = event.modifierFlags.contains(.command)
+
+        if isLeftOptionPressed && !isLeftOptionVoiceCaptureHeld {
+            isLeftOptionVoiceCaptureHeld = true
+            scheduleVoiceCaptureStart()
+        } else if !isLeftOptionPressed && isLeftOptionVoiceCaptureHeld {
+            isLeftOptionVoiceCaptureHeld = false
             stopVoiceCapture()
-            return
+        }
+    }
+
+    private func scheduleVoiceCaptureStart() {
+        pendingVoiceCaptureStartWorkItem?.cancel()
+
+        let workItem = DispatchWorkItem {
+            guard isLeftOptionVoiceCaptureHeld,
+                  !voiceCaptureManager.isRecording else {
+                return
+            }
+
+            startVoiceCapture(includeScreenshot: isCommandHeldForVoiceCapture)
         }
 
-        guard activeOptionVoiceCaptureKeyCode == nil,
-              event.modifierFlags.contains(.option) else {
-            return
-        }
-
-        activeOptionVoiceCaptureKeyCode = event.keyCode
-        startVoiceCapture(includeScreenshot: event.keyCode == rightOptionKeyCode)
+        pendingVoiceCaptureStartWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
     }
 
     private func startVoiceCapture(includeScreenshot: Bool) {
@@ -1051,16 +1074,42 @@ struct ContentView: View {
             return
         }
 
+        if includeScreenshot {
+            playScreenshotCaptureFeedback()
+        }
+
         voiceCaptureManager.startCapture(attachmentsDirectory: getAttachmentsDirectory(), includeScreenshot: includeScreenshot)
     }
 
     private func stopVoiceCapture() {
+        pendingVoiceCaptureStartWorkItem?.cancel()
+        pendingVoiceCaptureStartWorkItem = nil
+        voiceCaptureShutterOpacity = 0
+        voiceCaptureBorderOpacity = 0
+
         Task {
             guard let result = await voiceCaptureManager.stopCapture(deepgramAPIKey: deepgramAPIKey()) else {
                 return
             }
 
             appendVoiceCaptureResult(result)
+        }
+    }
+
+    private func playScreenshotCaptureFeedback() {
+        voiceCaptureBorderOpacity = 1
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            voiceCaptureShutterOpacity = 0.82
+            withAnimation(.easeOut(duration: 0.18)) {
+                voiceCaptureShutterOpacity = 0
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+            withAnimation(.easeOut(duration: 0.22)) {
+                voiceCaptureBorderOpacity = 0
+            }
         }
     }
 
@@ -1142,7 +1191,7 @@ struct ContentView: View {
         let textColor = colorScheme == .light ? Color.gray : Color.gray.opacity(0.8)
         let textHoverColor = colorScheme == .light ? Color.black : Color.white
         let isViewingVideoEntry = currentVideoURL != nil
-        let isVoiceCaptureActive = activeOptionVoiceCaptureKeyCode != nil || voiceCaptureManager.isRecording
+        let isVoiceCaptureActive = isLeftOptionVoiceCaptureHeld || voiceCaptureManager.isRecording
         let voiceCaptureColor = isVoiceCaptureActive ? Color.blue : (isHoveringVoiceCaptureButton ? textHoverColor : textColor)
         let editorTextColor = colorScheme == .light
             ? NSColor(red: 0.20, green: 0.20, blue: 0.20, alpha: 1.0)
@@ -1183,6 +1232,55 @@ struct ContentView: View {
                     }
                     .padding(.top, 40)
                     .padding(.bottom, bottomNavOpacity > 0 ? navHeight : 0)
+                }
+
+                if isVoiceCaptureActive {
+                    VStack {
+                        Spacer()
+                        LinearGradient(
+                            colors: [
+                                Color.blue.opacity(0),
+                                Color.blue.opacity(0.10),
+                                Color.cyan.opacity(0.18)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 140)
+                        .blur(radius: 18)
+                    }
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+
+                if voiceCaptureBorderOpacity > 0 {
+                    RoundedRectangle(cornerRadius: 24)
+                        .stroke(
+                            AngularGradient(
+                                colors: [
+                                    Color.blue.opacity(0.15),
+                                    Color.cyan.opacity(0.65),
+                                    Color.blue.opacity(0.95),
+                                    Color.cyan.opacity(0.65),
+                                    Color.blue.opacity(0.15)
+                                ],
+                                center: .center
+                            ),
+                            lineWidth: 3
+                        )
+                        .shadow(color: Color.blue.opacity(0.65), radius: 14)
+                        .padding(10)
+                        .opacity(voiceCaptureBorderOpacity)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+
+                if voiceCaptureShutterOpacity > 0 {
+                    Color.white
+                        .opacity(voiceCaptureShutterOpacity)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
                 }
                     
                 
@@ -1447,7 +1545,7 @@ struct ContentView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            .help("Hold left Option to record voice. Hold right Option to include a screenshot.")
+                            .help("Hold left Option to record voice. Hold Command and left Option to include a screenshot.")
                             .onHover { hovering in
                                 isHoveringVoiceCaptureButton = hovering
                                 isHoveringBottomNav = hovering
