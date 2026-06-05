@@ -1084,13 +1084,16 @@ struct ContentView: View {
             sections.append("Audio captured. Add a Deepgram API key to transcribe voice captures.")
         } else if let errorMessage = result.errorMessage {
             sections.append("Transcription failed. \(errorMessage)")
-        } else {
-            sections.append("No speech detected.")
         }
 
         if result.transcript?.isEmpty != false,
-           let audioURL = result.audioURL {
+           let audioURL = result.audioURL,
+           (result.missingAPIKey || result.errorMessage != nil) {
             sections.append("[Voice recording](\(attachmentMarkdownPath(for: audioURL)))")
+        }
+
+        guard !sections.isEmpty else {
+            return
         }
 
         let captureText = sections.joined(separator: "\n\n")
@@ -1139,6 +1142,8 @@ struct ContentView: View {
         let textColor = colorScheme == .light ? Color.gray : Color.gray.opacity(0.8)
         let textHoverColor = colorScheme == .light ? Color.black : Color.white
         let isViewingVideoEntry = currentVideoURL != nil
+        let isVoiceCaptureActive = activeOptionVoiceCaptureKeyCode != nil || voiceCaptureManager.isRecording
+        let voiceCaptureColor = isVoiceCaptureActive ? Color.blue : (isHoveringVoiceCaptureButton ? textHoverColor : textColor)
         let editorTextColor = colorScheme == .light
             ? NSColor(red: 0.20, green: 0.20, blue: 0.20, alpha: 1.0)
             : NSColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1.0)
@@ -1429,13 +1434,17 @@ struct ContentView: View {
                                     if voiceCaptureManager.isTranscribing {
                                         ProgressView()
                                             .controlSize(.small)
-                                            .tint(isHoveringVoiceCaptureButton ? textHoverColor : textColor)
+                                            .tint(voiceCaptureColor)
                                     } else {
                                         Image(systemName: voiceCaptureManager.isRecording ? "mic.circle.fill" : "mic.fill")
-                                            .foregroundColor(isHoveringVoiceCaptureButton ? textHoverColor : textColor)
+                                            .foregroundColor(voiceCaptureColor)
                                     }
                                 }
                                 .frame(width: 14, height: 14)
+                                .shadow(
+                                    color: isVoiceCaptureActive ? Color.blue.opacity(0.85) : Color.clear,
+                                    radius: isVoiceCaptureActive ? 8 : 0
+                                )
                             }
                             .buttonStyle(.plain)
                             .help("Hold left Option to record voice. Hold right Option to include a screenshot.")
