@@ -1079,13 +1079,13 @@ struct ContentView: View {
 
         if let transcript = result.transcript,
            !transcript.isEmpty {
-            sections.append("Voice note:\n\(transcript)")
+            sections.append(transcript)
         } else if result.missingAPIKey {
-            sections.append("Voice note: audio captured. Add a Deepgram API key to transcribe voice captures.")
+            sections.append("Audio captured. Add a Deepgram API key to transcribe voice captures.")
         } else if let errorMessage = result.errorMessage {
-            sections.append("Voice note: transcription failed. \(errorMessage)")
+            sections.append("Transcription failed. \(errorMessage)")
         } else {
-            sections.append("Voice note: no speech detected.")
+            sections.append("No speech detected.")
         }
 
         if result.transcript?.isEmpty != false,
